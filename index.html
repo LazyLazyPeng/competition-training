@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>西南石油大学测绘创新创业智能大赛训练系统</title>
+    <link rel="icon" href="logo.png" type="image/png">
     <script src="jszip.min.js"></script>
     <style>
         /* ============ CSS 变量 ============ */
@@ -1031,9 +1032,23 @@
 
         /* ============ 响应式 ============ */
         @media (max-width: 768px) {
-            .navbar { padding: 0 12px; }
-            .navbar-brand { font-size: 16px; }
-            .nav-tab { padding: 6px 12px; font-size: 14px; }
+            .navbar {
+                height: auto;
+                min-height: 60px;
+                flex-wrap: wrap;
+                gap: 8px;
+                padding: 8px 12px;
+            }
+            .navbar-brand { order: 1; font-size: 16px; }
+            .nav-actions { order: 2; margin-left: auto; }
+            .nav-tabs {
+                order: 3;
+                width: 100%;
+                overflow-x: auto;
+                scrollbar-width: none;
+            }
+            .nav-tabs::-webkit-scrollbar { display: none; }
+            .nav-tab { flex: 0 0 auto; padding: 6px 12px; font-size: 14px; }
             .questions-grid { grid-template-columns: 1fr; }
             .stats-row { grid-template-columns: repeat(2, 1fr); }
             .random-result-card { min-width: auto; width: 100%; }
@@ -1043,6 +1058,9 @@
             .detail-layout { flex-direction: column; }
             .detail-sidebar { width: 100%; }
             .detail-pdf-wrapper { min-height: 60vh; }
+        }
+        @media (max-width: 480px) {
+            .question-count { display: none; }
         }
 
         /* ============ 滚动条美化 ============ */
@@ -1211,6 +1229,7 @@
                     </label>
                 </div>
                 <button class="btn btn-outline btn-sm" onclick="resetData()">🔄 恢复默认数据</button>
+                <button class="btn btn-outline btn-sm" onclick="loadBuiltinQuestions()">📋 加载内置题库</button>
                 <button class="btn btn-outline btn-sm" onclick="manageDBFiles()">🗄️ 管理数据库</button>
                 <button class="btn btn-outline btn-sm" onclick="cleanOrphanFiles()" title="删除未被任何题目引用的 PDF 和练习数据文件">🧹 清理孤立文件</button>
                 <button class="btn btn-outline btn-sm" onclick="autoMapPracticeData()" title="根据卷册+章节自动匹配练习数据文件">🔗 关联练习数据</button>
@@ -1453,7 +1472,7 @@
                 </div>
                 <div class="detail-pdf-body">
                     <div class="detail-pdf-loading" id="pdfLoading">⏳ 正在加载 PDF...</div>
-                    <iframe id="pdfIframe" src="" style="display:none;" onload="onPdfLoaded()"></iframe>
+                    <iframe id="pdfIframe" src="" style="display:none;"></iframe>
                 </div>
             </div>
         </div>
@@ -1554,6 +1573,25 @@
             renderAll();
 
             // 引导页已经由 renderQuestionCards() 中的空数据逻辑显示
+        }
+
+        /** 加载仓库自带的 questions.json（仅题目，不含 PDF/练习数据） */
+        async function loadBuiltinQuestions() {
+            showToast('正在加载内置题库...', 'info');
+            try {
+                const res = await fetch('questions.json');
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const parsed = await res.json();
+                const data = Array.isArray(parsed) ? parsed : (parsed.questions || []);
+                if (!Array.isArray(data) || data.length === 0) throw new Error('题库为空');
+                questions = data;
+                localStorage.removeItem('__dataCleared');
+                saveData();
+                renderAll();
+                showToast(`已加载 ${data.length} 道内置题目（PDF/数据仍需导入 ZIP）`, 'success');
+            } catch (err) {
+                showToast('加载内置题库失败: ' + err.message, 'error');
+            }
         }
 
         function saveData() {
@@ -2048,16 +2086,17 @@
                 grid.innerHTML = `<div class="welcome-section" style="grid-column:1/-1;">
                     <div class="welcome-icon">📚</div>
                     <h2>还没有题目数据</h2>
-                    <p>点击导航栏右上角的 <strong>📤 导入题目包</strong> 按钮，<br>加载包含题目和 PDF 的 ZIP 文件即可开始使用。</p>
+                    <p>可以先加载内置题库快速浏览题目，<br>或导入完整 ZIP 包获得题目 + PDF + 练习数据。</p>
                     <div class="welcome-actions">
-                        <label class="btn btn-primary" style="cursor:pointer;">
+                        <button class="btn btn-primary" onclick="loadBuiltinQuestions()">📋 加载内置题库（仅题目）</button>
+                        <label class="btn btn-outline" style="cursor:pointer;">
                             📤 导入题目包 (ZIP)
                             <input type="file" accept=".zip" style="display:none;" onchange="importFullPackage(event)">
                         </label>
                         <button class="btn btn-outline" onclick="switchPage('admin')">⚙️ 管理后台</button>
                     </div>
                     <p style="font-size:12px;color:var(--text-muted);margin-top:20px;">
-                        也可前往管理后台手动添加题目，或从其他设备导出的 ZIP 包导入
+                        内置题库仅含题目文本；PDF 和练习数据请通过 ZIP 导入，也可前往管理后台手动添加
                     </p>
                 </div>`;
                 return;
@@ -4032,6 +4071,9 @@
         // ============ 初始化 ============
         document.addEventListener('DOMContentLoaded', () => {
             loadData();
+
+            const pdfIframe = document.getElementById('pdfIframe');
+            if (pdfIframe) pdfIframe.addEventListener('load', onPdfLoaded);
 
             // 后台探测 IndexedDB 是否可用（新库名应该不再阻塞，纯安全网）
             setTimeout(() => {
