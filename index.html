@@ -1294,7 +1294,7 @@
                         </div>
                         <div class="form-group">
                             <label>偏移量（PDF页 = 书籍页 + 偏移）</label>
-                            <input type="number" id="editPdfOffset" value="7" min="0" oninput="autoCalcPdfPage()">
+                            <input type="number" id="editPdfOffset" value="7" min="0">
                             <span style="font-size:11px;color:var(--text-muted);">上册通常为 7，下册为 8</span>
                         </div>
                     </div>
@@ -1394,6 +1394,11 @@
                 <button class="detail-back" onclick="closeDetail()">
                     ← 返回题库
                 </button>
+                <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+                    <button class="btn btn-outline btn-sm" onclick="navigateDetail(-1)">← 上一题</button>
+                    <button class="btn btn-outline btn-sm" onclick="navigateDetail(1)">下一题 →</button>
+                    <button class="btn btn-outline btn-sm" onclick="randomPickFromDetail()">🎲 随机一题</button>
+                </div>
 
                 <div class="detail-info-card">
                     <div class="detail-title-main" id="detailTitle">题目名称</div>
@@ -1529,7 +1534,33 @@
     <script>
         /** 安全编码 URL 路径（保留 / 分隔符，编码中文字符和特殊符号） */
         function encPath(path) {
-            return path.split('/').map(s => encodeURIComponent(s)).join('/');
+            return String(path || '').split('/').map(s => encodeURIComponent(s)).join('/');
+        }
+
+        /** HTML 文本/属性转义，防止导入数据中的特殊字符破坏页面 */
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        /** 内联 onclick 单引号字符串参数转义（先 JS 转义，再 HTML 属性转义） */
+        function jsAttr(value) {
+            return String(value ?? '')
+                .replace(/\\/g, '\\\\')
+                .replace(/'/g, "\\'")
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        /** 拆分逗号分隔的文件字段 */
+        function splitFileList(value) {
+            return String(value || '').split(',').map(s => s.trim()).filter(Boolean);
         }
 
         // ============ 全局状态 ============
@@ -1541,6 +1572,7 @@
         let currentSection = 'all';
         let currentSearch = '';
         let randomVolume = 'all';
+        let randomPickTimer = null;
         let editingId = null;
 
         // ============ 数据加载 ============
@@ -1630,12 +1662,17 @@
             if (!q) { showToast('请先打开一道题目', 'error'); return; }
             if (!__detailTimerStart) { showToast('计时器未启动，请重新打开题目', 'error'); return; }
             const elapsed = Math.floor((Date.now() - __detailTimerStart) / 1000);
+            if (elapsed <= 0) {
+                showToast('请先做题至少 1 秒再记录', 'warning');
+                return;
+            }
             const stats = getPracticeStats();
             if (!stats[q.id]) stats[q.id] = { count: 0, title: q.title, records: [] };
             if (!stats[q.id].records) stats[q.id].records = []; // 兼容旧版数据
             stats[q.id].count++;
             stats[q.id].records.push({ duration: elapsed });
             savePracticeStats(stats);
+            __detailTimerStart = Date.now(); // 从本次记录时刻重新计时，避免重复累加
             updateDetailPracticeCount(q.id);
             showToast(`✅ 已记录「${q.title}」第 ${stats[q.id].count} 次练习，用时 ${formatDuration(elapsed)}`, 'success');
         }
@@ -1699,16 +1736,16 @@
                 return;
             }
 
-            // 按次数降序排序
-            entries.sort((a, b) => b[1].count - a[1].count);
-            const totalPractices = entries.reduce((sum, [, v]) => sum + v.count, 0);
+            // 按次数降序排序（兼容旧版非数字 count）
+            entries.sort((a, b) => (Number(b[1].count) || 0) - (Number(a[1].count) || 0));
+            const totalPractices = entries.reduce((sum, [, v]) => sum + (Number(v.count) || 0), 0);
 
             // 统计卡片
             let html = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:16px;margin-bottom:24px;">
                 <div class="stat-card"><div class="stat-value">${totalPractices}</div><div class="stat-label">🏋️ 总练习次数</div></div>
                 <div class="stat-card"><div class="stat-value">${entries.length}</div><div class="stat-label">📋 已练习题目数</div></div>
                 <div class="stat-card"><div class="stat-value">${questions.length}</div><div class="stat-label">📚 总题目数</div></div>
-                ${entries[0] ? `<div class="stat-card" style="border-color:var(--warning);"><div class="stat-value" style="color:var(--warning);">${entries[0][1].count} 次</div><div class="stat-label">🏆 练习最多：${entries[0][1].title}</div></div>` : ''}
+                ${entries[0] ? `<div class="stat-card" style="border-color:var(--warning);"><div class="stat-value" style="color:var(--warning);">${Number(entries[0][1].count) || 0} 次</div><div class="stat-label">🏆 练习最多：${escapeHtml(entries[0][1].title)}</div></div>` : ''}
             </div>`;
 
             // 排行榜
@@ -1726,18 +1763,19 @@
             entries.forEach(([qid, s], i) => {
                 const rank = i + 1;
                 const medal = rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : `#${rank}`;
-                const maxCount = entries[0][1].count;
-                const barPct = maxCount > 0 ? (s.count / maxCount * 100) : 0;
+                const maxCount = Number(entries[0][1].count) || 0;
+                const count = Number(s.count) || 0;
+                const barPct = maxCount > 0 ? (count / maxCount * 100) : 0;
                 const totalSec = calcTotalDuration(s.records);
                 const avgSec = calcAvgDuration(s.records);
                 const bestSec = calcBestDuration(s.records);
                 html += `<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:${i < entries.length - 1 ? '1px solid var(--border)' : 'none'};">
                     <span style="width:32px;text-align:center;font-weight:600;font-size:13px;">${medal}</span>
-                    <span style="flex:1;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.title}</span>
+                    <span style="flex:1;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.title)}</span>
                     <span style="width:70px;text-align:center;font-size:12px;color:var(--text-secondary);">${totalSec > 0 ? formatDuration(totalSec) : '-'}</span>
                     <span style="width:70px;text-align:center;font-size:12px;color:var(--text-secondary);">${avgSec > 0 ? formatDuration(avgSec) : '-'}</span>
                     <span style="width:70px;text-align:center;font-size:12px;color:${bestSec > 0 ? 'var(--success)' : 'var(--text-secondary)'};font-weight:${bestSec > 0 ? '600' : '400'};">${bestSec > 0 ? formatDuration(bestSec) : '-'}</span>
-                    <span style="width:44px;text-align:right;font-weight:600;font-size:14px;font-variant-numeric:tabular-nums;">${s.count}</span>
+                    <span style="width:44px;text-align:right;font-weight:600;font-size:14px;font-variant-numeric:tabular-nums;">${count}</span>
                 </div>`;
             });
             html += '</div></div>';
@@ -1750,6 +1788,7 @@
             if (!confirm('确定清除所有练习统计数据吗？\n\n此操作不可恢复！')) return;
             localStorage.removeItem(STATS_KEY);
             renderStatsPage();
+            if (currentDetailId) updateDetailPracticeCount(currentDetailId);
             showToast('已清除练习统计数据', 'success');
         }
 
@@ -1885,7 +1924,7 @@
         window.__debugShowDB = async function() {
             const names = await dbGetAllFileNames();
             console.group('🗄️ IndexedDB 状态');
-            console.log('  数据库:', DB_NAME, 'v' + DB_VERSION);
+            console.log('  数据库:', getDBName(), 'v' + DB_VERSION);
             console.log('  文件数:', names.length);
             if (names.length > 0) {
                 for (const name of names) {
@@ -2010,14 +2049,14 @@
             let volHtml = '<button class="filter-pill ' + (currentFilter === 'all' ? 'active' : '') + '" data-volume="all" onclick="filterQuestions(\'all\', this)">全部</button>';
             volumes.forEach(v => {
                 const icon = getVolumeIcon(v);
-                volHtml += `<button class="filter-pill${currentFilter === v ? ' active' : ''}" data-volume="${v}" onclick="filterQuestions('${v.replace(/'/g, "\\'")}', this)">${icon} ${v}</button>`;
+                volHtml += `<button class="filter-pill${currentFilter === v ? ' active' : ''}" data-volume="${escapeHtml(v)}" onclick="filterQuestions('${jsAttr(v)}', this)">${icon} ${escapeHtml(v)}</button>`;
             });
             volPills.innerHTML = volHtml;
 
             const secPills = document.getElementById('sectionPills');
             let secHtml = '<button class="filter-pill section-pill ' + (currentSection === 'all' ? 'active' : '') + '" data-section="all" onclick="filterBySection(\'all\', this)">全部</button>';
             sections.forEach(s => {
-                secHtml += `<button class="filter-pill section-pill${currentSection === s ? ' active' : ''}" data-section="${s}" onclick="filterBySection('${s.replace(/'/g, "\\'")}', this)">${s}</button>`;
+                secHtml += `<button class="filter-pill section-pill${currentSection === s ? ' active' : ''}" data-section="${escapeHtml(s)}" onclick="filterBySection('${jsAttr(s)}', this)">${escapeHtml(s)}</button>`;
             });
             secPills.innerHTML = secHtml;
         }
@@ -2033,7 +2072,7 @@
             // 显示前5个卷册统计
             volEntries.slice(0, 5).forEach(([vol, count]) => {
                 const icon = getVolumeIcon(vol);
-                cards += `<div class="stat-card"><div class="stat-value">${count}</div><div class="stat-label">${icon} ${vol}</div></div>`;
+                cards += `<div class="stat-card"><div class="stat-value">${count}</div><div class="stat-label">${icon} ${escapeHtml(vol)}</div></div>`;
             });
             document.getElementById('statsRow').innerHTML = cards;
         }
@@ -2075,9 +2114,9 @@
             }
             if (currentSearch) {
                 filtered = filtered.filter(q =>
-                    q.title.toLowerCase().includes(currentSearch) ||
-                    q.chapterTitle.toLowerCase().includes(currentSearch) ||
-                    (q.tags && q.tags.some(t => t.toLowerCase().includes(currentSearch)))
+                    String(q.title || '').toLowerCase().includes(currentSearch) ||
+                    String(q.chapterTitle || '').toLowerCase().includes(currentSearch) ||
+                    (Array.isArray(q.tags) ? q.tags : []).some(t => String(t || '').toLowerCase().includes(currentSearch))
                 );
             }
 
@@ -2116,18 +2155,18 @@
             grid.innerHTML = filtered.map(q => {
                 const volIcon = getVolumeIcon(q.volume);
                 const sectionColor = getSectionColor(q.section);
-                const tagsHtml = q.tags ? q.tags.map(t => `<span class="tag">${t}</span>`).join('') : '';
+                const tagsHtml = Array.isArray(q.tags) ? q.tags.map(t => `<span class="tag">${escapeHtml(t)}</span>`).join('') : '';
                 return `
-                <div class="question-card" onclick="showDetail('${q.id}')">
+                <div class="question-card" onclick="showDetail('${jsAttr(q.id)}')">
                     <div class="card-header">
-                        <span class="card-id"># 第${q.chapter}章</span>
-                        <span class="card-volume" style="background:${getSectionColor(q.volume)}15;color:${getSectionColor(q.volume)};">${volIcon} ${q.volume}</span>
+                        <span class="card-id"># 第${escapeHtml(q.chapter)}章</span>
+                        <span class="card-volume" style="background:${getSectionColor(q.volume)}15;color:${getSectionColor(q.volume)};">${volIcon} ${escapeHtml(q.volume)}</span>
                     </div>
-                    <div class="card-title">${q.title}</div>
+                    <div class="card-title">${escapeHtml(q.title)}</div>
                     <div class="card-meta">
-                        <span style="display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:1px 8px;border-radius:10px;background:${sectionColor}15;color:${sectionColor};font-weight:600;">${q.section || ''}</span>
-                        <span>📄 PDF 第${q.pdfPage}页</span>
-                        <span>📊 ${q.difficulty || '中等'}</span>
+                        <span style="display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:1px 8px;border-radius:10px;background:${sectionColor}15;color:${sectionColor};font-weight:600;">${escapeHtml(q.section || '')}</span>
+                        <span>📄 PDF 第${escapeHtml(q.pdfPage)}页</span>
+                        <span>📊 ${escapeHtml(q.difficulty || '中等')}</span>
                     </div>
                     ${tagsHtml ? `<div class="card-tags">${tagsHtml}</div>` : ''}
                 </div>`;
@@ -2170,6 +2209,7 @@
             const q = questions.find(q => q.id === id);
             if (!q) {
                 console.warn('[详情] 未找到题目:', id);
+                showToast('未找到该题目，请刷新后重试', 'error');
                 return;
             }
 
@@ -2208,7 +2248,7 @@
             const tagsEl = document.getElementById('detailTags');
             if (q.tags && q.tags.length > 0) {
                 tagsRow.style.display = '';
-                tagsEl.innerHTML = q.tags.map(t => `<span class="tag" style="font-size:12px;">${t}</span>`).join('');
+                tagsEl.innerHTML = q.tags.map(t => `<span class="tag" style="font-size:12px;">${escapeHtml(t)}</span>`).join('');
             } else {
                 tagsRow.style.display = 'none';
             }
@@ -2236,13 +2276,13 @@
                     const cls = ext === 'dat' ? 'file-type-dat' : 'file-type-txt';
                     const canPreview = (ext === 'txt' || ext === 'dat' || ext === 'csv');
                     const previewBtn = canPreview
-                        ? `<button class="btn btn-outline btn-sm" onclick="event.stopPropagation();previewPracticeFile('${q.id}','${f.replace(/'/g, "\\'")}')" title="预览文件内容" style="padding:2px 7px;font-size:13px;">👁</button>`
+                        ? `<button class="btn btn-outline btn-sm" onclick="event.stopPropagation();previewPracticeFile('${jsAttr(q.id)}','${jsAttr(f)}')" title="预览文件内容" style="padding:2px 7px;font-size:13px;">👁</button>`
                         : '';
                     return `<div class="data-file-row">
                         <span class="data-file-icon">${icon}</span>
-                        <span class="data-file-name" title="${f}">${baseName}</span>
-                        <span class="data-file-ext ${cls}">.${ext}</span>
-                        <button class="btn btn-outline btn-sm" onclick="downloadSinglePracticeFile('${q.id}','${f.replace(/'/g, "\\'")}')" title="下载此文件">⬇</button>
+                        <span class="data-file-name" title="${escapeHtml(f)}">${escapeHtml(baseName)}</span>
+                        <span class="data-file-ext ${cls}">.${escapeHtml(ext)}</span>
+                        <button class="btn btn-outline btn-sm" onclick="downloadSinglePracticeFile('${jsAttr(q.id)}','${jsAttr(f)}')" title="下载此文件">⬇</button>
                         ${previewBtn}
                     </div>`;
                 }).join('');
@@ -2250,7 +2290,7 @@
                 // 全部下载按钮
                 downloadAllBtn.style.display = files.length > 1 ? '' : 'none';
             } else {
-                downloadAllBtn.style.display = '';
+                downloadAllBtn.style.display = 'none';
                 dataListCard.style.display = '';
                 dataListEl.innerHTML = '';
                 dataEmptyEl.style.display = '';
@@ -2277,14 +2317,14 @@
 
                     let actionBtn = '';
                     if (isTxt) {
-                        actionBtn = `<button class="btn btn-outline btn-sm" onclick="event.stopPropagation();previewAnswerFile('${q.id}','${f.replace(/'/g, "\\'")}')" title="预览参考答案" style="padding:2px 7px;font-size:13px;">👁</button>`;
+                        actionBtn = `<button class="btn btn-outline btn-sm" onclick="event.stopPropagation();previewAnswerFile('${jsAttr(q.id)}','${jsAttr(f)}')" title="预览参考答案" style="padding:2px 7px;font-size:13px;">👁</button>`;
                     }
-                    const downloadBtn = `<button class="btn btn-outline btn-sm" onclick="downloadSingleAnswerFile('${q.id}','${f.replace(/'/g, "\\'")}')" title="下载参考答案" style="padding:2px 7px;font-size:13px;">⬇</button>`;
+                    const downloadBtn = `<button class="btn btn-outline btn-sm" onclick="downloadSingleAnswerFile('${jsAttr(q.id)}','${jsAttr(f)}')" title="下载参考答案" style="padding:2px 7px;font-size:13px;">⬇</button>`;
 
                     return `<div class="data-file-row">
                         <span class="data-file-icon">${icon}</span>
-                        <span class="data-file-name" title="${f}">${baseName}</span>
-                        <span class="data-file-ext ${cls}">.${ext}</span>
+                        <span class="data-file-name" title="${escapeHtml(f)}">${escapeHtml(baseName)}</span>
+                        <span class="data-file-ext ${cls}">.${escapeHtml(ext)}</span>
                         ${downloadBtn}
                         ${actionBtn}
                     </div>`;
@@ -2314,55 +2354,62 @@
             pdfIframe.style.display = 'none';
             pdfLoading.style.display = 'flex';
             pdfLoading.textContent = '⏳ 正在加载 PDF...';
-
-            // 优先从 IndexedDB 加载，其次从 book/ 文件夹
-            let pdfUrl = null;
             let fromDb = false;
-            try {
-                const t0 = performance.now();
-                const hasDB = await dbHasFile(q.pdfFileName);
-                console.log('  DB 中存在?', hasDB, `(耗时 ${(performance.now() - t0).toFixed(0)}ms)`);
-                if (hasDB) {
-                    const t1 = performance.now();
-                    pdfUrl = await dbGetFileUrl(q.pdfFileName);
-                    console.log('  Blob URL:', pdfUrl?.substring(0, 55) + '...', `(耗时 ${(performance.now() - t1).toFixed(0)}ms)`);
-                    window.__currentPdfBlobUrl = pdfUrl;
-                    fromDb = true;
-                    pdfLoading.textContent = '⏳ 从数据库加载 PDF...';
-                }
-            } catch (e) {
-                console.error('  ❌ DB 加载失败:', e);
-            }
 
-            if (!pdfUrl) {
-                pdfUrl = `book/${encPath(q.pdfFileName)}#page=${q.pdfPage}`;
-                console.log('  📂 回退到本地文件:', 'book/' + q.pdfFileName);
+            if (!q.pdfFileName) {
+                pdfLoading.textContent = 'ℹ️ 该题目未配置 PDF 文件';
+                pdfIframe.style.display = 'none';
             } else {
-                pdfUrl += `#page=${q.pdfPage}`;
-                console.log('  📦 使用 DB URL + 页码');
-            }
+                // 优先从 IndexedDB 加载，其次从 book/ 文件夹
+                let pdfUrl = null;
+                try {
+                    const t0 = performance.now();
+                    const hasDB = await dbHasFile(q.pdfFileName);
+                    console.log('  DB 中存在?', hasDB, `(耗时 ${(performance.now() - t0).toFixed(0)}ms)`);
+                    if (hasDB) {
+                        const t1 = performance.now();
+                        pdfUrl = await dbGetFileUrl(q.pdfFileName);
+                        console.log('  Blob URL:', pdfUrl?.substring(0, 55) + '...', `(耗时 ${(performance.now() - t1).toFixed(0)}ms)`);
+                        window.__currentPdfBlobUrl = pdfUrl;
+                        fromDb = true;
+                        pdfLoading.textContent = '⏳ 从数据库加载 PDF...';
+                    }
+                } catch (e) {
+                    console.error('  ❌ DB 加载失败:', e);
+                }
 
-            console.log('  最终 URL:', pdfUrl.substring(0, 80) + '...');
-            console.log('  设置 iframe.src...');
-            pdfIframe.src = pdfUrl;
-            console.log('  iframe 当前状态 — display:', pdfIframe.style.display, '| src 已设置:', pdfIframe.src.substring(0, 80) + '...');
+                if (!pdfUrl) {
+                    pdfUrl = `book/${encPath(q.pdfFileName)}#page=${q.pdfPage}`;
+                    console.log('  📂 回退到本地文件:', 'book/' + q.pdfFileName);
+                } else {
+                    pdfUrl += `#page=${q.pdfPage}`;
+                    console.log('  📦 使用 DB URL + 页码');
+                }
+
+                console.log('  最终 URL:', pdfUrl.substring(0, 80) + '...');
+                console.log('  设置 iframe.src...');
+                pdfIframe.src = pdfUrl;
+                console.log('  iframe 当前状态 — display:', pdfIframe.style.display, '| src 已设置:', pdfIframe.src.substring(0, 80) + '...');
+            }
 
             // 兜底定时器：如果 onload 未在合理时间内触发（Chrome PDF 查看器有时不触发 iframe onload），
             // 强制隐藏加载状态，避免用户看到永久 loading
-            const timeoutMs = fromDb ? 8000 : 4000;
-            console.log('  ⏱ 设置超时兜底:', timeoutMs + 'ms');
-            window.__pdfLoadTimer = setTimeout(() => {
-                const loading = document.getElementById('pdfLoading');
-                const iframe = document.getElementById('pdfIframe');
-                if (loading && loading.style.display !== 'none') {
-                    loading.style.display = 'none';
-                    iframe.style.display = '';
-                    console.warn('⏰ PDF 加载超时，已强制显示（如有问题请刷新页面）');
-                } else {
-                    console.log('⏰ 超时触发但 loading 已隐藏（onload 已先触发）');
-                }
-                window.__pdfLoadTimer = null;
-            }, timeoutMs);
+            if (q.pdfFileName) {
+                const timeoutMs = fromDb ? 8000 : 4000;
+                console.log('  ⏱ 设置超时兜底:', timeoutMs + 'ms');
+                window.__pdfLoadTimer = setTimeout(() => {
+                    const loading = document.getElementById('pdfLoading');
+                    const iframe = document.getElementById('pdfIframe');
+                    if (loading && loading.style.display !== 'none') {
+                        loading.style.display = 'none';
+                        iframe.style.display = '';
+                        console.warn('⏰ PDF 加载超时，已强制显示（如有问题请刷新页面）');
+                    } else {
+                        console.log('⏰ 超时触发但 loading 已隐藏（onload 已先触发）');
+                    }
+                    window.__pdfLoadTimer = null;
+                }, timeoutMs);
+            }
 
             // 启动计时器并切换到详情页
             startDetailTimer();
@@ -2424,6 +2471,14 @@
 
         function downloadDetailPractice() {
             if (currentDetailId) downloadPractice(currentDetailId);
+        }
+
+        function navigateDetail(delta) {
+            if (!questions.length) return;
+            const idx = questions.findIndex(q => q.id === currentDetailId);
+            if (idx < 0) return;
+            const next = (idx + delta + questions.length) % questions.length;
+            showDetail(questions[next].id);
         }
 
         function randomPickFromDetail() {
@@ -2502,6 +2557,7 @@
 
         /** 当前预览的原始字节缓冲区（用于编码切换） */
         let _previewBuffer = null;
+        let _answerPreviewActive = false;
 
         /** 根据选中的编码重新解码并渲染 */
         function redecodePreview() {
@@ -2524,6 +2580,7 @@
                 const encodingName = enc === 'utf-8-bom' ? 'utf-8' : enc;
                 const decoder = new TextDecoder(encodingName, { fatal: false });
                 const text = decoder.decode(raw);
+                if (_answerPreviewActive) _compareRefText = text;
                 const maxLen = 500000;
                 let displayText = text;
                 let truncated = false;
@@ -2554,6 +2611,7 @@
             bodyEl.innerHTML = '<div class="preview-loading">⏳ 正在加载...</div>';
             overlay.style.display = '';
             _previewBuffer = null;
+            _answerPreviewActive = false;
 
             // 1. 尝试从 IndexedDB 读取
             try {
@@ -2607,10 +2665,14 @@
         /** 关闭预览弹窗 */
         function closePreviewModal() {
             document.getElementById('previewOverlay').style.display = 'none';
-            // 重置对比状态
+            // 重置预览与对比状态，避免残留到下次打开
+            _previewBuffer = null;
+            _compareRefText = '';
+            _answerPreviewActive = false;
             document.getElementById('previewBody').style.display = '';
             document.getElementById('comparePanel').style.display = 'none';
             document.getElementById('previewCompareBtn').style.display = 'none';
+            document.getElementById('previewEncoding').value = 'utf-8';
         }
 
         /** 点击遮罩层关闭 */
@@ -2625,11 +2687,17 @@
 
         /** 解析结果文本为 {num, desc, val} 数组 */
         function parseResultLines(text) {
-            const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+            const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
             const results = [];
             for (const line of lines) {
-                const m = line.match(/^(\d+)\.?\s*(.*?)[：:]\s*(.*)$/);
-                if (m) results.push({ num: parseInt(m[1]), desc: m[2].trim(), val: m[3].trim(), raw: line });
+                // 支持 "1. 说明: 值"、"00, 值" 等常见格式
+                const m = line.match(/^(\d+)[\.、]?\s*[:：,，]?\s*(.*)$/);
+                if (!m) continue;
+                const rest = m[2].trim();
+                const colon = rest.match(/^(.*?)[：:]\s*(.*)$/);
+                const desc = colon ? colon[1].trim() : '';
+                const val = colon ? colon[2].trim() : rest;
+                results.push({ num: parseInt(m[1], 10), desc, val, raw: line });
             }
             return results;
         }
@@ -2690,13 +2758,13 @@
                     html += `<div class="missing" style="padding:2px 0;">${num}</div><div class="missing" style="padding:2px 0;">—</div><div class="missing" style="padding:2px 0;">多余</div><div style="padding:2px 0;">⚠️</div>`;
                     missingCount++;
                 } else if (!user) {
-                    html += `<div class="missing" style="padding:2px 0;">${num}</div><div class="missing" style="padding:2px 0;">${ref.val}</div><div class="missing" style="padding:2px 0;">未填写</div><div style="padding:2px 0;">⚠️</div>`;
+                    html += `<div class="missing" style="padding:2px 0;">${num}</div><div class="missing" style="padding:2px 0;">${escapeHtml(ref.val)}</div><div class="missing" style="padding:2px 0;">未填写</div><div style="padding:2px 0;">⚠️</div>`;
                     missingCount++;
                 } else if (ref.val === user.val) {
-                    html += `<div class="line-num" style="padding:2px 0;">${num}</div><div class="match" style="padding:2px 0;">${ref.val}</div><div class="match" style="padding:2px 0;">${user.val}</div><div style="padding:2px 0;">✅</div>`;
+                    html += `<div class="line-num" style="padding:2px 0;">${num}</div><div class="match" style="padding:2px 0;">${escapeHtml(ref.val)}</div><div class="match" style="padding:2px 0;">${escapeHtml(user.val)}</div><div style="padding:2px 0;">✅</div>`;
                     matchCount++;
                 } else {
-                    html += `<div class="line-num" style="padding:2px 0;">${num}</div><div style="padding:2px 0;color:var(--text-secondary);">${ref.val}</div><div class="mismatch" style="padding:2px 0;">${user.val}</div><div style="padding:2px 0;">❌</div>`;
+                    html += `<div class="line-num" style="padding:2px 0;">${num}</div><div style="padding:2px 0;color:var(--text-secondary);">${escapeHtml(ref.val)}</div><div class="mismatch" style="padding:2px 0;">${escapeHtml(user.val)}</div><div style="padding:2px 0;">❌</div>`;
                     mismatchCount++;
                 }
             }
@@ -2725,6 +2793,7 @@
             bodyEl.innerHTML = '<div class="preview-loading">⏳ 正在加载参考答案...</div>';
             overlay.style.display = '';
             _previewBuffer = null;
+            _answerPreviewActive = true;
 
             // 1. 尝试从 IndexedDB 读取
             try {
@@ -2771,15 +2840,8 @@
                 document.getElementById('previewEncoding').value = autoEnc;
             }
 
-            redecodePreview();
-            // 存储参考答案原文，用于对比功能
             _compareRefText = '';
-            if (_previewBuffer) {
-                try {
-                    const dec = new TextDecoder('utf-8', { fatal: false });
-                    _compareRefText = dec.decode(_previewBuffer);
-                } catch (_) {}
-            }
+            redecodePreview();
             document.getElementById('previewCompareBtn').style.display = '';
         }
 
@@ -2980,6 +3042,13 @@
                 return;
             }
 
+            const wouldOverwrite = questions.filter(q => {
+                if (!q.volume || q.chapter == null || !q.practiceDataFile) return false;
+                const files = resolvePracticeData(q.volume, q.chapter);
+                return files && files.length > 0 && q.practiceDataFile !== files.join(',');
+            }).length;
+            if (wouldOverwrite > 0 && !confirm(`将覆盖 ${wouldOverwrite} 道题目已填写的练习数据路径，确定继续？`)) return;
+
             let matched = 0;
             let unmatched = 0;
             let updated = 0;
@@ -3044,12 +3113,12 @@
 
             let html = '<button class="filter-pill ' + (randomVolume === 'all' ? 'active' : '') + '" data-random-volume="all" onclick="setRandomVolume(\'all\', this)">全部题目</button>';
             volumes.forEach(v => {
-                html += `<button class="filter-pill${randomVolume === v ? ' active' : ''}" data-random-volume="${v}" onclick="setRandomVolume('${v.replace(/'/g, "\\'")}', this)">${v}</button>`;
+                html += `<button class="filter-pill${randomVolume === v ? ' active' : ''}" data-random-volume="${escapeHtml(v)}" onclick="setRandomVolume('${jsAttr(v)}', this)">${escapeHtml(v)}</button>`;
             });
             if (sections.length > 0) {
                 html += '<span style="width:1px;height:24px;background:var(--border);margin:0 4px;"></span>';
                 sections.forEach(s => {
-                    html += `<button class="filter-pill${randomVolume === s ? ' active' : ''}" data-random-volume="${s}" onclick="setRandomVolume('${s.replace(/'/g, "\\'")}', this)">${s}</button>`;
+                    html += `<button class="filter-pill${randomVolume === s ? ' active' : ''}" data-random-volume="${escapeHtml(s)}" onclick="setRandomVolume('${jsAttr(s)}', this)">${escapeHtml(s)}</button>`;
                 });
             }
             pillsEl.innerHTML = html;
@@ -3100,27 +3169,29 @@
             // 快速闪烁几个题目名制造抽题效果
             let count = 0;
             const maxCount = 20;
-            const interval = setInterval(() => {
+            if (randomPickTimer) clearInterval(randomPickTimer);
+            randomPickTimer = setInterval(() => {
                 const randQ = pool[Math.floor(Math.random() * pool.length)];
                 resultDiv.style.display = 'block';
                 resultDiv.innerHTML = `
                     <div class="random-result-card" style="border-color:var(--border);opacity:0.6;">
                         <div class="result-title" style="color:var(--text-secondary);">🎰 抽取中...</div>
-                        <div style="font-size:18px;font-weight:600;">${randQ.title}</div>
+                        <div style="font-size:18px;font-weight:600;">${escapeHtml(randQ.title)}</div>
                     </div>`;
                 count++;
                 if (count >= maxCount) {
-                    clearInterval(interval);
+                    clearInterval(randomPickTimer);
+                    randomPickTimer = null;
                     // 最终结果
                     const selected = pool[Math.floor(Math.random() * pool.length)];
                     resultDiv.innerHTML = `
                         <div class="random-result-card">
                             <div class="result-title">🎉 抽中题目</div>
-                            <div style="font-size:20px;font-weight:700;color:var(--text);margin-bottom:16px;">${selected.title}</div>
+                            <div style="font-size:20px;font-weight:700;color:var(--text);margin-bottom:16px;">${escapeHtml(selected.title)}</div>
                             <div class="result-info">
                                 <div class="info-item">
                                     <label>📂 卷册</label>
-                                    <span>${selected.volume}</span>
+                                    <span>${escapeHtml(selected.volume)}</span>
                                 </div>
                                 <div class="info-item">
                                     <label>📖 章节</label>
@@ -3136,7 +3207,7 @@
                                 </div>
                             </div>
                             <div style="display:flex;gap:8px;margin-top:12px;">
-                                <button class="btn btn-primary" onclick="showDetail('${selected.id}')">查看详情</button>
+                                <button class="btn btn-primary" onclick="showDetail('${jsAttr(selected.id)}')">查看详情</button>
                                 ${selected.practiceDataFile
                                     ? `<button class="btn btn-outline" onclick="downloadPractice('${selected.id}')">📥 下载数据</button>`
                                     : ''}
@@ -3163,17 +3234,17 @@
 
             tbody.innerHTML = questions.map(q => `
                 <tr>
-                    <td><code style="background:var(--bg);padding:2px 8px;border-radius:4px;font-size:12px;">${q.id}</code></td>
-                    <td><strong>${q.title}</strong></td>
-                    <td>${q.volume}</td>
-                    <td><span style="font-size:12px;padding:2px 8px;border-radius:10px;background:var(--bg);">${q.section || '-'}</span></td>
-                    <td>第${q.chapter}章</td>
-                    <td>第${q.pdfPage}页${q.bookPage ? `<span style="font-size:11px;color:var(--text-muted);">（书P${q.bookPage}）</span>` : ''}</td>
-                    <td><span style="font-size:12px;padding:2px 8px;border-radius:12px;background:${q.difficulty==='困难'?'#fef2f2':q.difficulty==='简单'?'#f0fdf4':'#fefce8'};color:${q.difficulty==='困难'?'#dc2626':q.difficulty==='简单'?'#16a34a':'#ca8a04'};">${q.difficulty||'中等'}</span></td>
+                    <td><code style="background:var(--bg);padding:2px 8px;border-radius:4px;font-size:12px;">${escapeHtml(q.id)}</code></td>
+                    <td><strong>${escapeHtml(q.title)}</strong></td>
+                    <td>${escapeHtml(q.volume)}</td>
+                    <td><span style="font-size:12px;padding:2px 8px;border-radius:10px;background:var(--bg);">${escapeHtml(q.section || '-')}</span></td>
+                    <td>第${escapeHtml(q.chapter)}章</td>
+                    <td>第${escapeHtml(q.pdfPage)}页${q.bookPage ? `<span style="font-size:11px;color:var(--text-muted);">（书P${escapeHtml(q.bookPage)}）</span>` : ''}</td>
+                    <td><span style="font-size:12px;padding:2px 8px;border-radius:12px;background:${q.difficulty==='困难'?'#fef2f2':q.difficulty==='简单'?'#f0fdf4':'#fefce8'};color:${q.difficulty==='困难'?'#dc2626':q.difficulty==='简单'?'#16a34a':'#ca8a04'};">${escapeHtml(q.difficulty||'中等')}</span></td>
                     <td>
                         <div class="actions">
-                            <button class="btn btn-outline btn-sm" onclick="editQuestion('${q.id}')">✏️ 编辑</button>
-                            <button class="btn btn-danger btn-sm" onclick="deleteQuestion('${q.id}')">🗑️ 删除</button>
+                            <button class="btn btn-outline btn-sm" onclick="editQuestion('${jsAttr(q.id)}')">✏️ 编辑</button>
+                            <button class="btn btn-danger btn-sm" onclick="deleteQuestion('${jsAttr(q.id)}')">🗑️ 删除</button>
                         </div>
                     </td>
                 </tr>
@@ -3187,8 +3258,8 @@
             if (!volDatalist || !secDatalist) return;
             const volumes = [...new Set(['上册', '下册', '扩展', ...questions.map(q => q.volume).filter(Boolean)])];
             const sections = [...new Set(['基础篇', '进阶篇', '竞赛篇', '创新篇', ...questions.map(q => q.section).filter(Boolean)])];
-            volDatalist.innerHTML = volumes.map(v => `<option value="${v}">`).join('');
-            secDatalist.innerHTML = sections.map(s => `<option value="${s}">`).join('');
+            volDatalist.innerHTML = volumes.map(v => `<option value="${escapeHtml(v)}">`).join('');
+            secDatalist.innerHTML = sections.map(s => `<option value="${escapeHtml(s)}">`).join('');
         }
 
         function showAddForm() {
@@ -3202,7 +3273,8 @@
             document.getElementById('editTitle').value = '';
             document.getElementById('editVolume').value = '';
             document.getElementById('editSection').value = '';
-            document.getElementById('editChapter').value = questions.length + 1;
+            const maxChapter = questions.reduce((m, q) => Math.max(m, parseInt(q.chapter) || 0), 0);
+            document.getElementById('editChapter').value = maxChapter + 1;
             document.getElementById('editChapterTitle').value = '';
             document.getElementById('editBookPage').value = '';
             document.getElementById('editPdfPage').value = '';
@@ -3427,10 +3499,11 @@
                     showToast('正在存储 PDF 到数据库...', 'info');
                     await dbPutFile(pdfFileName, pendingPdfFile, 'application/pdf');
                     showToast(`PDF "${pdfFileName}" 已存储到数据库`, 'success');
+                    pendingPdfFile = null;
                 } catch (err) {
-                    showToast('PDF 存储失败: ' + err.message, 'error');
+                    showToast('PDF 存储失败，题目未保存: ' + err.message, 'error');
+                    return;
                 }
-                pendingPdfFile = null;
             }
 
             // 如果有上传的练习数据文件，存储到 IndexedDB（使用题目ID作为目录名）
@@ -3447,10 +3520,11 @@
                         await dbPutFile(storedName, file, mimeType);
                     }
                     showToast(`已存储 ${pendingPracticeFiles.length} 个练习数据文件`, 'success');
+                    pendingPracticeFiles = [];
                 } catch (err) {
-                    showToast('练习数据存储失败: ' + err.message, 'error');
+                    showToast('练习数据存储失败，题目未保存: ' + err.message, 'error');
+                    return;
                 }
-                pendingPracticeFiles = [];
             }
 
             // 如果有上传的参考答案文件，存储到 IndexedDB（使用题目ID作为目录名）
@@ -3468,10 +3542,11 @@
                         await dbPutFile(storedName, file, mimeType);
                     }
                     showToast(`已存储 ${pendingAnswerFiles.length} 个参考答案文件`, 'success');
+                    pendingAnswerFiles = [];
                 } catch (err) {
-                    showToast('参考答案存储失败: ' + err.message, 'error');
+                    showToast('参考答案存储失败，题目未保存: ' + err.message, 'error');
+                    return;
                 }
-                pendingAnswerFiles = [];
             }
 
             const questionData = {
@@ -3515,21 +3590,21 @@
 
         function getPracticeDataRefCount(dataFileName) {
             if (!dataFileName) return 0;
-            return questions.filter(q => q.practiceDataFile === dataFileName).length;
+            return questions.filter(q => splitFileList(q.practiceDataFile).includes(dataFileName)).length;
         }
 
         function getAnswerFileRefCount(answerFileName) {
             if (!answerFileName) return 0;
-            return questions.filter(q => q.answerFile === answerFileName).length;
+            return questions.filter(q => splitFileList(q.answerFile).includes(answerFileName)).length;
         }
 
-        /** 列出所有被题目引用的文件（去重） */
+        /** 列出所有被题目引用的文件（去重，兼容逗号分隔的多文件字段） */
         function getReferencedFiles() {
             const refs = new Set();
             questions.forEach(q => {
                 if (q.pdfFileName) refs.add(q.pdfFileName);
-                if (q.practiceDataFile) refs.add(q.practiceDataFile);
-                if (q.answerFile) refs.add(q.answerFile);
+                splitFileList(q.practiceDataFile).forEach(f => refs.add(f));
+                splitFileList(q.answerFile).forEach(f => refs.add(f));
             });
             return refs;
         }
@@ -3543,71 +3618,43 @@
 
         /** 列出引用了某文件的所有题目 ID */
         function getFileReferences(fileName) {
-            const ids = [];
-            questions.forEach(q => {
-                if (q.pdfFileName === fileName || q.practiceDataFile === fileName || q.answerFile === fileName) {
-                    ids.push(q.id);
-                }
-            });
-            return ids;
+            return questions
+                .filter(q => q.pdfFileName === fileName ||
+                    splitFileList(q.practiceDataFile).includes(fileName) ||
+                    splitFileList(q.answerFile).includes(fileName))
+                .map(q => q.id);
         }
 
         function deleteQuestion(id) {
             const target = questions.find(q => q.id === id);
             if (!target) return;
 
-            let extraMsg = '';
-            let orphanFiles = [];
-
-            // 检查关联文件是否被其他题目引用
-            if (target.pdfFileName) {
-                const refCount = getPDFReferenceCount(target.pdfFileName);
-                if (refCount <= 1) {
-                    orphanFiles.push(`📄 PDF: ${target.pdfFileName}`);
-                }
+            const orphanEntries = [];
+            if (target.pdfFileName && getPDFReferenceCount(target.pdfFileName) <= 1) {
+                orphanEntries.push({ name: target.pdfFileName, label: `📄 PDF: ${target.pdfFileName}` });
             }
-            if (target.practiceDataFile) {
-                const refCount = getPracticeDataRefCount(target.practiceDataFile);
-                if (refCount <= 1) {
-                    orphanFiles.push(`📊 数据: ${target.practiceDataFile}`);
-                }
-            }
-            if (target.answerFile) {
-                const refCount = getAnswerFileRefCount(target.answerFile);
-                if (refCount <= 1) {
-                    orphanFiles.push(`📝 答案: ${target.answerFile}`);
-                }
-            }
-            if (orphanFiles.length > 0) {
-                extraMsg = `\n\n⚠️ 以下文件仅被本题引用，删除后将孤立：\n${orphanFiles.join('\n')}\n建议稍后使用「清理孤立文件」删除它们。`;
-            }
+            splitFileList(target.practiceDataFile).forEach(f => {
+                if (getPracticeDataRefCount(f) <= 1) orphanEntries.push({ name: f, label: `📊 数据: ${f}` });
+            });
+            splitFileList(target.answerFile).forEach(f => {
+                if (getAnswerFileRefCount(f) <= 1) orphanEntries.push({ name: f, label: `📝 答案: ${f}` });
+            });
+            const extraMsg = orphanEntries.length > 0
+                ? `\n\n⚠️ 以下文件仅被本题引用，删除后将孤立：\n${orphanEntries.map(e => e.label).join('\n')}\n建议稍后使用「清理孤立文件」删除它们。`
+                : '';
 
             if (!confirm(`确定要删除题目 "${id}" 吗？此操作不可恢复。${extraMsg}`)) return;
-
-            const deletedPdfFile = (getPDFReferenceCount(target.pdfFileName) <= 1) ? target.pdfFileName : null;
-            const deletedDataFile = (getPracticeDataRefCount(target.practiceDataFile) <= 1) ? target.practiceDataFile : null;
-            const deletedAnswerFile = (getAnswerFileRefCount(target.answerFile) <= 1) ? target.answerFile : null;
 
             questions = questions.filter(q => q.id !== id);
             saveData();
             renderAll();
 
-            // 异步清理孤立文件（如果用户同意）
-            if (deletedPdfFile || deletedDataFile || deletedAnswerFile) {
-                const parts = [];
-                if (deletedPdfFile) parts.push(`PDF「${deletedPdfFile}」`);
-                if (deletedDataFile) parts.push(`数据文件「${deletedDataFile}」`);
-                if (deletedAnswerFile) parts.push(`参考答案「${deletedAnswerFile}」`);
-                const cleanMsg = parts.join('和');
-
-                // 用 setTimeout 避免 confirm 阻塞 IndexedDB 操作
+            if (orphanEntries.length > 0) {
                 setTimeout(async () => {
-                    if (confirm(`${cleanMsg}\n已无题目引用，是否同时从数据库中删除？`)) {
+                    if (confirm(`以下文件已无题目引用，是否同时从数据库中删除？\n\n${orphanEntries.map(e => e.label).join('\n')}`)) {
                         try {
-                            if (deletedPdfFile) await dbDeleteFile(deletedPdfFile);
-                            if (deletedDataFile) await dbDeleteFile(deletedDataFile);
-                            if (deletedAnswerFile) await dbDeleteFile(deletedAnswerFile);
-                            showToast(`已清理孤立文件: ${cleanMsg}`, 'success');
+                            for (const entry of orphanEntries) await dbDeleteFile(entry.name);
+                            showToast(`已清理 ${orphanEntries.length} 个孤立文件`, 'success');
                         } catch (err) {
                             showToast('清理文件失败: ' + err.message, 'error');
                         }
@@ -3999,36 +4046,39 @@
 
             // 1. 清空题目
             questions = [];
-            localStorage.setItem(STORAGE_KEY, JSON.stringify([]));
+            localStorage.removeItem(STORAGE_KEY);
             localStorage.setItem('__dataCleared', '1');
             console.log('  localStorage 已清空（练习统计保留）');
 
-            // 2. 清空 IndexedDB 数据（不删除数据库，避免 versionchange 阻塞）
+            // 2. 清空主库与备用库中的文件（不删除数据库，避免 versionchange 阻塞）
             closeDB();
-            try {
-                const db = await new Promise((resolve, reject) => {
-                    const req = indexedDB.open(DB_BASE_NAME, DB_VERSION);
-                    req.onupgradeneeded = (e) => {
-                        const d = e.target.result;
-                        if (!d.objectStoreNames.contains('files')) {
-                            d.createObjectStore('files', { keyPath: 'name' });
-                        }
-                    };
-                    req.onsuccess = (e) => resolve(e.target.result);
-                    req.onerror = (e) => reject(e.target.error);
-                });
-                await new Promise((resolve, reject) => {
-                    const tx = db.transaction('files', 'readwrite');
-                    const store = tx.objectStore('files');
-                    store.clear();
-                    tx.oncomplete = () => { console.log('  IndexedDB 文件数据已清空'); resolve(); };
-                    tx.onerror = () => { console.warn('  清空文件数据失败（忽略）'); resolve(); };
-                });
-                db.close();
-                dbInstance = null;
-            } catch (e) {
-                console.warn('  操作 IndexedDB 出错:', e);
+            const dbNames = [...new Set([DB_BASE_NAME, DB_BASE_NAME + '_alt', dbEffectiveName])];
+            for (const dbName of dbNames) {
+                try {
+                    const db = await new Promise((resolve, reject) => {
+                        const req = indexedDB.open(dbName, DB_VERSION);
+                        req.onupgradeneeded = (e) => {
+                            const d = e.target.result;
+                            if (!d.objectStoreNames.contains('files')) {
+                                d.createObjectStore('files', { keyPath: 'name' });
+                            }
+                        };
+                        req.onsuccess = (e) => resolve(e.target.result);
+                        req.onerror = (e) => reject(e.target.error);
+                    });
+                    await new Promise((resolve) => {
+                        const tx = db.transaction('files', 'readwrite');
+                        tx.objectStore('files').clear();
+                        tx.oncomplete = () => { console.log(`  IndexedDB ${dbName} 文件数据已清空`); resolve(); };
+                        tx.onerror = () => { console.warn(`  清空 ${dbName} 失败（忽略）`); resolve(); };
+                    });
+                    db.close();
+                } catch (e) {
+                    console.warn(`  操作 IndexedDB ${dbName} 出错:`, e);
+                }
             }
+            dbEffectiveName = DB_BASE_NAME;
+            dbInstance = null;
 
             renderAll();
             console.groupEnd();
@@ -4038,6 +4088,7 @@
         // ============ Toast 提示 ============
         function showToast(msg, type = 'info') {
             const container = document.getElementById('toastContainer');
+            while (container.children.length >= 5) container.removeChild(container.firstChild);
             const toast = document.createElement('div');
             toast.className = `toast ${type}`;
             toast.textContent = msg;
